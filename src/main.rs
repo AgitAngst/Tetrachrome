@@ -16,6 +16,7 @@ mod presets;
 mod settings;
 mod source;
 mod ui;
+mod updates;
 use anvil_gpui::{
     bootstrap::{self, WindowConfig},
     gpui::AppContext,

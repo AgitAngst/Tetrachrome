@@ -62,42 +62,58 @@ impl Desktop {
     pub(super) fn preview(&self, u: &Controls) -> Div {
         let a = &self.app;
         let v = &self.viewer;
-        let mut bar = row();
-        for m in [
-            ViewMode::Rgba,
-            ViewMode::Rgb,
-            ViewMode::Channel(Channel::R),
-            ViewMode::Channel(Channel::G),
-            ViewMode::Channel(Channel::B),
-            ViewMode::Channel(Channel::A),
-        ] {
-            let name = match m {
-                ViewMode::Rgb => "RGB",
-                ViewMode::Rgba => "RGBA",
-                ViewMode::Channel(c) => c.letter(),
-            };
-            bar = bar.child(u.choice(m == a.view.mode, name, move |d| d.app.view.mode = m));
+        let bar = row().child(u.segments(
+            "inspect",
+            tr("Preview channels", "Каналы просмотра"),
+            a.view.mode,
+            [
+                (ViewMode::Rgba, "RGBA"),
+                (ViewMode::Rgb, "RGB"),
+                (ViewMode::Channel(Channel::R), "R"),
+                (ViewMode::Channel(Channel::G), "G"),
+                (ViewMode::Channel(Channel::B), "B"),
+                (ViewMode::Channel(Channel::A), "A"),
+            ],
+            |d, m, _| d.app.view.mode = m,
+        ));
+        let width = u.output_width() - 32.;
+        let height = (f32::from(u.viewport.height) - 490.).clamp(180., width);
+        if a.target_size().is_none() {
+            return col().child(bar).child(
+                col()
+                    .items_center()
+                    .justify_center()
+                    .h(px(height))
+                    .flex_none()
+                    .rounded_md()
+                    .bg(u.p.card)
+                    .child(u.note(tr(
+                        "Open textures or drop them onto channels.",
+                        "Откройте текстуры или перетащите их на каналы.",
+                    )))
+                    .child(u.button(tr("Open textures…", "Открыть текстуры…"), Desktop::open)),
+            );
         }
         let Some(raw) = &a.preview.main else { return bar };
         let zoom = v.zoom.max(1.);
         let (w, h) = raw.dimensions();
-        let factor = zoom * (320. / w as f32).min(240. / h as f32);
+        let factor = zoom * (width / w as f32).min(height / h as f32);
         let bounds = v.bounds.clone();
         let target = a.target_size().unwrap_or((w, h));
         let image = div()
             .absolute()
             .w(px(w as f32 * factor))
             .h(px(h as f32 * factor))
-            .left(px((320. - w as f32 * factor) / 2.) + v.pan.x)
-            .top(px((240. - h as f32 * factor) / 2.) + v.pan.y)
+            .left(px((width - w as f32 * factor) / 2.) + v.pan.x)
+            .top(px((height - h as f32 * factor) / 2.) + v.pan.y)
             .child(img(v.image(raw)).size_full())
             .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0());
         let area = div()
             .relative()
-            .w(px(320.))
-            .h(px(240.))
+            .w(px(width))
+            .h(px(height))
             .flex_none()
-            .bg(rgb(0x191919))
+            .bg(kit(a).palette_dark(true).bg)
             .overflow_hidden()
             .child(image)
             .on_mouse_down(
@@ -130,9 +146,9 @@ impl Desktop {
             .child(area)
             .child(
                 row()
-                    .child(u.button("−", |d| d.viewer.scale(0.8)))
+                    .child(u.icon(Icon::Minus, tr("Zoom out", "Уменьшить"), |d| d.viewer.scale(0.8)))
                     .child(u.button(tr("Fit", "Вписать"), |d| d.viewer.fit()))
-                    .child(u.button("+", |d| d.viewer.scale(1.25)))
+                    .child(u.icon(Icon::Plus, tr("Zoom in", "Увеличить"), |d| d.viewer.scale(1.25)))
                     .child(format!("{}×{}  {:.0}%", target.0, target.1, zoom * 100.)),
             )
             .child(u.note(info))

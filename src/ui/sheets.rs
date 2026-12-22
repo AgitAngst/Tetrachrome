@@ -175,34 +175,40 @@ impl Sheets {
     }
     fn preview(&self, a: &Atlas, u: &Controls) -> Div {
         let mut maps = row();
-        let mut channels = row();
-        let mut crops = row();
         for (i, name) in a.plan.maps.iter().enumerate() {
             maps = maps.child(u.choice(i == self.map, name, move |d| {
                 d.sheets.map = i;
                 d.sheets.draw()
             }));
         }
-        for (ch, label) in
-            [(None, "RGBA"), (Some(4), "RGB"), (Some(0), "R"), (Some(1), "G"), (Some(2), "B"), (Some(3), "A")]
-        {
-            channels = channels.child(u.choice(ch == self.channel, label, move |d| {
+        let channels = u.segments(
+            "sheet-channels",
+            tr("Channels", "Каналы"),
+            self.channel,
+            [(None, "RGBA"), (Some(4), "RGB"), (Some(0), "R"), (Some(1), "G"), (Some(2), "B"), (Some(3), "A")],
+            |d, ch, _| {
                 d.sheets.channel = ch;
                 d.sheets.draw()
-            }))
-        }
-        for (mode, label) in [
-            (Crop::Full, tr("Full atlas", "Весь атлас")),
-            (Crop::Area, tr("Area", "Область")),
-            (Crop::Tile, tr("Tile", "Участок")),
-        ] {
-            crops = crops.child(u.choice(self.crop == mode, label, move |d| {
+            },
+        );
+        let crops = u.segments(
+            "sheet-area",
+            tr("View", "Вид"),
+            self.crop,
+            [
+                (Crop::Full, tr("Full atlas", "Весь атлас")),
+                (Crop::Area, tr("Area", "Область")),
+                (Crop::Tile, tr("Tile", "Участок")),
+            ],
+            |d, mode, _| {
                 d.sheets.crop = mode;
                 d.sheets.draw()
-            }));
-        }
+            },
+        );
         let [left, top, w, h] = self.rect(a);
-        let k = 384. / w.max(h) as f32;
+        let k = ((f32::from(u.viewport.width) - 624.) / w as f32)
+            .min((f32::from(u.viewport.height) - 340.).max(220.) / h as f32)
+            .max(0.01);
         let t = &a.plan.tiles[self.selected];
         let [x, y, tw, th] = t.rect;
         let bounds = self.bounds.clone();
@@ -232,9 +238,16 @@ impl Sheets {
             );
         let mut preview = col()
             .child(maps)
-            .child(channels)
-            .child(crops)
-            .child(pic)
+            .child(row().gap_2().child(channels).child(crops))
+            .child(
+                row()
+                    .justify_center()
+                    .flex_none()
+                    .p_2()
+                    .rounded_md()
+                    .bg(anvil_gpui::bootstrap::KitSettings::of(u.cx).palette_dark(true).bg)
+                    .child(pic),
+            )
             .child(format!("{}   {tw}×{th}   ({x}, {y})", t.name));
         for map in &a.plan.maps {
             preview = preview.child(u.note(format!(
@@ -244,12 +257,12 @@ impl Sheets {
         }
         preview
     }
-    pub fn view(&self, body: Div, u: &Controls, has_library: bool) -> Div {
+    pub fn view(&self, body: Div, u: &Controls, has_library: bool, query: &str) -> Div {
         let busy = self.busy();
         let mut files = panel("textures", u.p)
             .w(px(268.))
             .flex_none()
-            .child(lang::count(self.paths.len(), ["texture", "textures"], ["текстура", "текстуры", "текстур"]))
+            .child(u.title(lang::count(self.paths.len(), ["texture", "textures"], ["текстура", "текстуры", "текстур"])))
             .child(
                 row()
                     .child(
@@ -269,50 +282,77 @@ impl Sheets {
                         .disabled(busy || self.paths.is_empty()),
                     ),
             );
+        let mut found = false;
         for (i, path) in self.paths.iter().enumerate() {
             let name = source::display_name(path);
+            if !name.to_lowercase().contains(query) {
+                continue;
+            }
+            found = true;
             let tile = self
                 .result
                 .as_ref()
                 .and_then(|a| a.plan.tiles.iter().position(|t| t.files.values().any(|f| *f == name)));
             files = files.child(
-                row()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
                     .child(
-                        u.button("×", move |d| {
+                        div().flex_1().min_w_0().child(
+                            u.item(tile == Some(self.selected), name.clone(), move |d| {
+                                if let Some(i) = tile {
+                                    d.sheets.select(i)
+                                }
+                            })
+                            .disabled(tile.is_none()),
+                        ),
+                    )
+                    .child(
+                        u.icon(Icon::Close, format!("{} {name}", tr("Remove", "Убрать")), move |d| {
                             let s = &mut d.sheets;
                             s.previous = Some(s.paths.clone());
                             s.paths.remove(i);
                             s.reset()
                         })
                         .disabled(busy),
-                    )
-                    .child(
-                        u.choice(tile == Some(self.selected), name, move |d| {
-                            if let Some(i) = tile {
-                                d.sheets.select(i)
-                            }
-                        })
-                        .disabled(tile.is_none()),
                     ),
             );
+        }
+        if !query.is_empty() {
+            files = files.child(u.note(if found {
+                tr("All files are included in the atlas.", "В атлас входят все файлы.")
+            } else {
+                tr("No matching files", "Нет подходящих файлов")
+            }))
         }
         let mut center = panel("sheet", u.p).flex_1();
         let mut side = panel("atlas-options", u.p).w(px(280.)).flex_none();
         let o = self.options;
-        side=side.child(tr("Layout","Раскладка")).child(row()
-            .child(u.choice(!o.sets,tr("Images","Картинки"),|d|{d.sheets.options.sets=false;d.sheets.reset()}).disabled(busy))
-            .child(u.choice(o.sets,tr("Materials","Материалы"),|d|{d.sheets.options.sets=true;d.sheets.reset()}).disabled(busy))
-            .child(u.button("ⓘ",|d|d.help=Some(tr("Images: one tile per file. Materials: use Wood_Albedo, Wood_Normal, Wood_AO etc. The largest dimensions set the shared tile. Missing maps use a default fill. Padding repeats edge pixels. Fit allows downscaling.","Картинки: каждый файл занимает свой участок. Материалы: назовите карты Wood_Albedo, Wood_Normal, Wood_AO и т. д. Общий участок берёт максимальные размеры карт. Пропуски заполняются цветом. Поля повторяют крайние пиксели. Подгонка разрешает уменьшение.").into()))));
-        let mut limits = row();
-        for size in [512, 1024, 2048, 4096] {
-            limits = limits.child(
-                u.choice(size == o.limit, size.to_string(), move |d| {
-                    d.sheets.options.limit = size;
-                    d.sheets.reset()
-                })
-                .disabled(busy),
-            )
-        }
+        side=side.child(row().child(u.title(tr("Layout","Раскладка")))
+            .child(u.icon(Icon::Info,tr("Atlas settings","Настройки атласа"),|d|d.help=Some(tr("Images: one tile per file. Materials: use Wood_Albedo, Wood_Normal, Wood_AO etc. The largest dimensions set the shared tile. Missing maps use a default fill. Padding repeats edge pixels. Fit allows downscaling.","Картинки: каждый файл занимает свой участок. Материалы: назовите карты Wood_Albedo, Wood_Normal, Wood_AO и т. д. Общий участок берёт максимальные размеры карт. Пропуски заполняются цветом. Поля повторяют крайние пиксели. Подгонка разрешает уменьшение.").into()))))
+            .child(Segmented::new(u.p,"layout",tr("Layout","Раскладка"),[(false,tr("Images","Картинки")),(true,tr("Materials","Материалы"))].into_iter().map(|(v,s)|SegmentedOption::new(v,s).disabled(busy)).collect(),o.sets)
+              .focus_handles(u.handles(2)).on_change(u.cx,|d,v,_,cx|{if d.sheets.options.sets!=v{d.sheets.options.sets=v;d.sheets.reset();cx.notify()}}));
+        let limits = Segmented::new(
+            u.p,
+            "limits",
+            tr("Maximum side", "Лимит стороны"),
+            [512, 1024, 2048, 4096]
+                .into_iter()
+                .map(|v: u32| SegmentedOption::new(v, v.to_string()).disabled(busy))
+                .collect(),
+            o.limit,
+        )
+        .focus_handles(u.handles(4))
+        .on_change(u.cx, |d, size, _, cx| {
+            if d.sheets.options.limit == size {
+                return;
+            }
+            d.sheets.options.limit = size;
+            d.sheets.reset();
+            cx.notify()
+        });
         side = side
             .child(tr("Maximum side, px", "Лимит стороны, пикс."))
             .child(limits)
@@ -320,7 +360,7 @@ impl Sheets {
                 row()
                     .child(tr("Padding", "Отступ"))
                     .child(
-                        u.button("−", |d| {
+                        u.icon(Icon::Minus, tr("Decrease padding", "Уменьшить отступ"), |d| {
                             d.sheets.options.padding -= 1;
                             d.sheets.reset()
                         })
@@ -328,7 +368,7 @@ impl Sheets {
                     )
                     .child(format!("{} px", o.padding))
                     .child(
-                        u.button("+", |d| {
+                        u.icon(Icon::Plus, tr("Increase padding", "Увеличить отступ"), |d| {
                             d.sheets.options.padding += 1;
                             d.sheets.reset()
                         })
@@ -336,7 +376,7 @@ impl Sheets {
                     ),
             )
             .child(
-                u.choice(o.fit, tr("Fit", "Подогнать"), |d| {
+                u.switch(o.fit, tr("Fit", "Подогнать"), |d| {
                     d.sheets.options.fit ^= true;
                     d.sheets.reset()
                 })
@@ -359,10 +399,13 @@ impl Sheets {
                 )
             }
         } else if !busy {
-            center = center.child(tr(
+            center = center.child(u.title(tr("Atlas preview", "Предпросмотр атласа"))).child(tr(
                 "Drop images here or open a folder. Preview before exporting.",
                 "Перетащите текстуры сюда или откройте папку. Перед экспортом проверьте раскладку.",
             ));
+            if self.paths.is_empty() {
+                center = center.child(row().child(u.button(tr("Open textures…", "Открыть текстуры…"), Desktop::open)))
+            }
             if has_library {
                 center =
                     center.child(u.button(tr("Add from library", "Добавить из библиотеки"), |d| {

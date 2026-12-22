@@ -207,7 +207,7 @@ pub struct App {
     pub settings_open: bool,
     pub settings: Settings,
     settings_path: PathBuf,
-    pub updater: anvil_update::Updater,
+    pub updates: crate::updates::Updates,
     pub last_open_dir: Option<PathBuf>,
 }
 impl App {
@@ -216,14 +216,6 @@ impl App {
         let settings_path = settings::path(&store);
         let settings = settings::load(&settings_path);
         lang::set(settings.common.language);
-        let updater = anvil_update::Updater::with_repaint(
-            anvil_update::Config::new("tetrachrome", env!("CARGO_PKG_VERSION"), "AgitAngst/Tetrachrome"),
-            || {},
-        );
-        let s = &settings.common;
-        if s.check_updates {
-            updater.check(s.prerelease, s.skip_version.as_deref(), false);
-        }
         let mut list = presets::builtin();
         let mut toasts = Vec::new();
         match presets::load(&store) {
@@ -269,7 +261,7 @@ impl App {
             settings_open: false,
             settings,
             settings_path,
-            updater,
+            updates: crate::updates::Updates::new(),
             last_open_dir: None,
         }
     }

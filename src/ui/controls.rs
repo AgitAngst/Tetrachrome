@@ -35,9 +35,23 @@ impl Desktop {
     }
     pub(super) fn presets(&self, u: &Controls) -> Stateful<Div> {
         let a = &self.app;
-        let mut list = panel("presets", u.p).w(px(236.)).flex_none().child(tr("Presets", "Пресеты"));
+        let mut list = panel("presets", u.p).w(px(236.)).flex_none().child(u.title(tr("Presets", "Пресеты")));
+        let query = if a.mode == Mode::Pack { self.query.to_lowercase() } else { String::new() };
+        let mut found = false;
         for (i, p) in a.presets.iter().enumerate() {
-            list = list.child(u.choice(i == a.selected, &p.name, move |d| d.app.select_preset(i)));
+            if !p.name.to_lowercase().contains(&query) {
+                continue;
+            }
+            found = true;
+            let (title, detail) = p.name.split_once(" — ").unwrap_or((&p.name, &p.label));
+            list = list.child(
+                u.item(i == a.selected, p.name.clone(), move |d| d.app.select_preset(i))
+                    .label(title.to_owned())
+                    .secondary(detail.to_owned()),
+            );
+        }
+        if !found {
+            list = list.child(u.note(tr("No matching presets", "Нет подходящих пресетов")))
         }
         let i = a.selected;
         let mut tools = row()
@@ -47,10 +61,22 @@ impl Desktop {
             .child(u.button(tr("Revert", "Сбросить"), |d| d.app.revert_preset()).disabled(!a.modified()));
         if !a.current().builtin {
             tools = tools
-                .child(u.button("↑", move |d| d.app.move_preset(i, true)))
-                .child(u.button("↓", move |d| d.app.move_preset(i, false)))
+                .child(u.icon(Icon::ArrowUp, tr("Move up", "Выше"), move |d| d.app.move_preset(i, true)))
+                .child(u.icon(Icon::ArrowDown, tr("Move down", "Ниже"), move |d| d.app.move_preset(i, false)))
                 .child(u.button(tr("Delete", "Удалить"), move |d| d.app.dialog = Some(Dialog::DeletePreset(i))));
         }
+        list = list.child(tools).child(u.button(
+            if self.advanced {
+                tr("Hide preset fields", "Скрыть параметры")
+            } else {
+                tr("Edit preset fields", "Параметры пресета")
+            },
+            |d| d.advanced ^= true,
+        ));
+        if !self.advanced {
+            return list;
+        }
+        let mut tools = row();
         for engine in Engine::ALL {
             tools = tools.child(u.choice(a.work.engine == engine, engine.label(), move |d| d.app.work.engine = engine))
         }
@@ -71,89 +97,158 @@ impl Desktop {
         let a = &self.app;
         let mut list = panel("slots", u.p).flex_1().child(
             row()
-                .child(u.choice(a.work.alpha, tr("Alpha", "Альфа"), |d| d.app.work.alpha ^= true))
+                .child(u.title(tr("Channels", "Каналы")))
+                .child(u.note(format!("{} / {}", a.source_sizes().len(), a.work.channels().len())))
+                .child(div().flex_1())
+                .child(u.toggle(a.work.alpha, tr("Alpha", "Альфа"), |d| d.app.work.alpha ^= true))
                 .child(u.button(tr("Clear", "Очистить"), |d| d.app.clear_all()))
                 .child(u.button(tr("Reload", "Перечитать"), |d| d.app.reload_sources())),
         );
         for &c in a.work.channels() {
             let i = c.index();
             let s = &a.work.slots[i];
-            let mut title = row()
-                .child(div().text_color(u.p.accent_text).child(c.letter()))
+            let title = row()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .bg(u.p.raised)
+                        .text_color(if u.p.dark {
+                            [rgb(0xff9595), rgb(0x83dfae), rgb(0x90bdff), u.p.text][i]
+                        } else {
+                            [rgb(0xa71d30), rgb(0x17623a), rgb(0x17529e), u.p.text][i]
+                        })
+                        .font_weight(FontWeight::BOLD)
+                        .child(c.letter()),
+                )
                 .child(u.edit(tr("Role", "Роль"), &s.role, i, |a, i, v| {
                     a.work.slots[i].role = v.into();
                     true
                 }))
+                .child(div().flex_1())
                 .child(u.button(tr("Open…", "Открыть…"), move |d| d.app.pick_images(LoadTarget::Slot(c))))
                 .child(
                     u.button(tr("Library", "Библиотека"), move |d| d.library = Some(c)).disabled(a.library.is_empty()),
                 )
-                .child(u.button("×", move |d| d.app.clear_slot(c)));
-            if let Some(src) = &a.slots[i] {
-                title = title
+                .child(
+                    u.icon(
+                        Icon::Close,
+                        format!("{} {}", tr("Clear channel", "Очистить канал"), c.letter()),
+                        move |d| d.app.clear_slot(c),
+                    )
+                    .disabled(a.slots[i].is_none()),
+                );
+            let source_line = if let Some(src) = &a.slots[i] {
+                row()
+                    .gap_2()
                     .child(img(self.thumbs[&src.id].clone()).size(px(44.)).object_fit(ObjectFit::Contain))
-                    .child(u.note(format!("{}  {}×{}  {}", src.name, src.width, src.height, src.format)));
+                    .child(
+                        col()
+                            .gap_1()
+                            .flex_1()
+                            .child(div().truncate().child(src.name.clone()))
+                            .child(u.note(format!("{} × {}   {}", src.width, src.height, src.format))),
+                    )
             } else {
-                title = title.child(u.note(tr("Drop a texture here", "Перетащите текстуру сюда")))
-            }
-            let mut options = row();
-            for ch in SourceChannel::ALL {
-                options = options.child(u.choice(ch == s.source, ch.label(), move |d| d.app.work.slots[i].source = ch))
-            }
-            options = options
-                .child(u.choice(s.invert, tr("Invert", "Инверсия"), move |d| d.app.work.slots[i].invert ^= true))
-                .child(u.choice(s.srgb, "sRGB → linear", move |d| d.app.work.slots[i].srgb ^= true))
-                .child(u.edit(tr("Fill", "Заливка"), s.fill, i, |a, i, v| {
+                row()
+                    .h(px(44.))
+                    .justify_center()
+                    .rounded_md()
+                    .bg(u.p.field)
+                    .child(u.note(tr("Drop a texture here", "Перетащите текстуру сюда")))
+            };
+            let mut options = row()
+                .gap_2()
+                .child(
+                    u.segments(
+                        ["source-r", "source-g", "source-b", "source-a"][i],
+                        tr("Read channel", "Исходный канал"),
+                        s.source,
+                        SourceChannel::ALL
+                            .map(|ch| (ch, if ch == SourceChannel::Lum { tr("Luma", "Яркость") } else { ch.label() })),
+                        move |d, v, _| d.app.work.slots[i].source = v,
+                    ),
+                )
+                .child(u.toggle(s.invert, tr("Invert", "Инверсия"), move |d| d.app.work.slots[i].invert ^= true))
+                .child(u.toggle(s.srgb, "sRGB → linear", move |d| d.app.work.slots[i].srgb ^= true));
+            if a.slots[i].is_none() || self.advanced {
+                options = options.child(u.edit(tr("Fill", "Заливка"), s.fill, i, |a, i, v| {
                     let Ok(n) = v.parse() else { return false };
                     a.work.slots[i].fill = n;
                     true
-                }))
-                .child(u.edit(tr("Suffixes", "Суффиксы"), s.suffixes.join(", "), i, |a, i, v| {
-                    a.work.slots[i].suffixes =
-                        v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-                    true
                 }));
-            list = list.child(col().flex_none().rounded_md().bg(u.p.card).p_2().child(title).child(options).on_drop(
-                u.cx.listener(move |d, paths: &ExternalPaths, _, cx| {
-                    let mut files = batch::expand(paths.paths().to_vec());
-                    if files.len() == 1 {
-                        d.app.open_files(std::mem::take(&mut files), LoadTarget::Slot(c))
-                    } else {
-                        d.app.open_paths(files)
-                    }
-                    cx.stop_propagation();
-                    cx.notify()
-                }),
-            ));
+            }
+            if self.advanced {
+                options =
+                    options.child(u.edit(tr("Suffixes", "Суффиксы"), s.suffixes.join(", "), i, |a, i, v| {
+                        a.work.slots[i].suffixes =
+                            v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                        true
+                    }));
+            }
+            list = list.child(
+                col()
+                    .flex_none()
+                    .rounded_md()
+                    .bg(u.p.card)
+                    .p_3()
+                    .child(title)
+                    .child(source_line)
+                    .child(options)
+                    .on_drop(u.cx.listener(move |d, paths: &ExternalPaths, _, cx| {
+                        let mut files = batch::expand(paths.paths().to_vec());
+                        if files.len() == 1 {
+                            d.app.open_files(std::mem::take(&mut files), LoadTarget::Slot(c))
+                        } else {
+                            d.app.open_paths(files)
+                        }
+                        cx.stop_propagation();
+                        cx.notify()
+                    })),
+            );
         }
         list
     }
-    pub(super) fn output(&self, u: &Controls) -> Stateful<Div> {
+    pub(super) fn output(&self, u: &Controls) -> Div {
         let a = &self.app;
         let o = &a.output;
         let pack = a.mode == Mode::Pack;
-        let mut panel = panel("output", u.p).w(px(376.)).flex_none();
+        let mut panel = panel("output", u.p).flex_1().min_h_0().child(u.title(tr("Output", "Результат")));
         if pack {
             panel = panel.child(self.preview(u))
         }
-        let mut formats = row();
-        for f in OutputFormat::ALL {
-            formats = formats.child(u.choice(o.format == f, f.label(), move |d| {
-                d.app.output.format = f;
-                d.app.output.sixteen &= f.supports_16bit()
-            }))
-        }
-        formats = formats.child(
-            u.choice(o.sixteen, "16 bit", |d| d.app.output.sixteen ^= true).disabled(!o.format.supports_16bit()),
-        );
-        let mut sizes = row();
-        for (policy, name) in [
-            (SizePolicy::Largest, tr("Largest", "По большей")),
-            (SizePolicy::Smallest, tr("Smallest", "По меньшей")),
-            (SizePolicy::Custom, tr("Custom", "Свой")),
-        ] {
-            sizes = sizes.child(u.choice(o.policy == policy, name, move |d| d.app.output.policy = policy));
-        }
+        let formats = row()
+            .gap_2()
+            .child(u.segments(
+                "format",
+                tr("Format", "Формат"),
+                o.format,
+                OutputFormat::ALL.map(|f| (f, f.label())),
+                |d, f, _| {
+                    d.app.output.format = f;
+                    d.app.output.sixteen &= f.supports_16bit()
+                },
+            ))
+            .child(
+                u.toggle(o.sixteen, tr("16 bit", "16 бит"), |d| d.app.output.sixteen ^= true)
+                    .disabled(!o.format.supports_16bit()),
+            );
+        let mut sizes = row().child(u.segments(
+            "size",
+            tr("Dimensions", "Разрешение"),
+            o.policy,
+            [
+                (SizePolicy::Largest, tr("Largest", "По большей")),
+                (SizePolicy::Smallest, tr("Smallest", "По меньшей")),
+                (SizePolicy::Custom, tr("Custom", "Свой")),
+            ],
+            |d, v, _| d.app.output.policy = v,
+        ));
         if o.policy == SizePolicy::Custom {
             for (i, label, n) in [(0, tr("Width", "Ширина"), o.custom.0), (1, tr("Height", "Высота"), o.custom.1)]
             {
@@ -173,7 +268,12 @@ impl Desktop {
         }
         let dir = if pack { a.output_dir() } else { a.batch_out_dir() };
         panel = panel
+            .child(u.note(tr("Format", "Формат")))
             .child(formats)
+            .when(!o.format.supports_16bit(), |p| {
+                p.child(u.note(tr("TGA supports 8-bit output only", "TGA поддерживает только 8 бит")))
+            })
+            .child(u.note(tr("Dimensions", "Разрешение")))
             .child(sizes)
             .child(
                 row()
@@ -184,9 +284,11 @@ impl Desktop {
                         a.output.template = v.into();
                         true
                     }))
-                    .child(u.button("ⓘ", |d| {
-                        d.help = Some(crate::naming::tokens().map(|(k, v)| format!("{k}: {v}")).join("\n"))
-                    })),
+                    .child(u.icon(
+                        Icon::Info,
+                        tr("Filename placeholders", "Подстановки имени файла"),
+                        |d| d.help = Some(crate::naming::tokens().map(|(k, v)| format!("{k}: {v}")).join("\n")),
+                    )),
             )
             .child(
                 row()
@@ -194,24 +296,32 @@ impl Desktop {
                     .child(u.button(tr("Default", "По умолчанию"), |d| d.app.output.folder = None)),
             )
             .child(u.note(dir.map(|d| d.display().to_string()).unwrap_or_default()));
+        let mut footer = col().flex_none().p_3().border_t_1().border_color(u.p.border);
         if pack {
-            panel = panel.child(a.output_name());
+            footer = footer.child(div().truncate().child(a.output_name()));
             if let Err(reason) = a.can_export() {
-                panel = panel.child(u.note(reason))
+                footer = footer.child(u.note(reason))
             }
         } else {
-            panel = panel.child(u.choice(
+            panel = panel.child(u.switch(
                 o.overwrite,
                 tr("Replace existing files", "Заменять существующие файлы"),
                 |d| d.app.output.overwrite ^= true,
             ))
+        }
+        if !pack && a.batch_enabled().is_empty() {
+            footer = footer.child(
+                u.note(tr("Select at least one matching material.", "Выберите хотя бы один подходящий материал.")),
+            )
         }
         let disabled = if pack {
             a.can_export().is_err() || a.loading > 0
         } else {
             a.batch.run.is_some() || a.batch_enabled().is_empty()
         };
-        panel.child(u.action(Kind::Primary, tr("Export", "Экспорт"), |d, _, _| d.export()).disabled(disabled))
+        col().w(px(u.output_width())).h_full().flex_none().rounded_md().bg(u.p.surface).gap_0().child(panel).child(
+            footer.child(u.action(Kind::Primary, tr("Export", "Экспорт"), |d, _, _| d.export()).disabled(disabled)),
+        )
     }
     pub(super) fn batch(&self, u: &Controls) -> Stateful<Div> {
         let b = &self.app.batch;
@@ -230,6 +340,12 @@ impl Desktop {
                             .disabled(b.run.is_some()),
                     ),
             );
+        if b.files.is_empty() {
+            list = list.child(u.title(tr("Add material textures", "Добавьте карты материалов"))).child(u.note(tr(
+                "Drop a folder here. File suffixes determine the channel for each material.",
+                "Перетащите сюда папку. Суффиксы файлов определяют каналы каждого материала.",
+            )))
+        }
         if let Some(r) = &b.run {
             list = list
                 .child(format!(
@@ -244,10 +360,16 @@ impl Desktop {
                     }
                 }));
         }
+        let query = self.query.to_lowercase();
+        let mut found = false;
         for g in &b.plan.groups {
             let key = g.base.to_lowercase();
+            if !key.contains(&query) {
+                continue;
+            }
+            found = true;
             list = list.child(
-                u.choice(
+                u.toggle(
                     !b.disabled.contains(&key),
                     format!("{}  {}/{}", g.base, batch::filled(g, &self.app.work), self.app.work.channels().len()),
                     move |d| {
@@ -258,6 +380,19 @@ impl Desktop {
                 )
                 .disabled(b.run.is_some()),
             );
+        }
+        if !query.is_empty() {
+            list = list.child(u.note(if found {
+                tr(
+                    "Export includes all selected materials, even hidden ones.",
+                    "Экспортируются все выбранные материалы, включая скрытые.",
+                )
+            } else {
+                tr(
+                    "No matches. Export still includes selected materials.",
+                    "Совпадений нет. Выбранные материалы по-прежнему экспортируются.",
+                )
+            }))
         }
         for f in &b.plan.unmatched {
             list = list.child(u.note(format!("{}: {}", tr("Unmatched", "Без совпадения"), source::display_name(f))))
@@ -272,7 +407,17 @@ impl Desktop {
     }
     pub(super) fn dialog(&self, u: &Controls) -> Stateful<Div> {
         let a = &self.app;
-        let mut page = panel("dialog", u.p).w(px(560.)).max_h(px(540.));
+        let mut page = panel("dialog", u.p)
+            .w(px(580.))
+            .max_h((u.viewport.height - px(64.)).min(px(640.)))
+            .p_5()
+            .gap_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(u.p.border);
+        if self.restart_prompt {
+            return page.child(self.restart_dialog(u));
+        }
         if let Some(e) = &self.edit {
             page = page.child(e.title.clone()).child(e.input.clone());
             if e.error {
@@ -312,66 +457,8 @@ impl Desktop {
                 },
             ));
         } else {
-            let s = &a.settings.common;
-            page = page.child(format!("Tetrachrome {}", env!("CARGO_PKG_VERSION")));
-            let mut bar = row();
-            for (theme, label) in [
-                (ThemeChoice::System, tr("System", "Системная")),
-                (ThemeChoice::Dark, tr("Dark", "Тёмная")),
-                (ThemeChoice::Light, tr("Light", "Светлая")),
-            ] {
-                bar = bar.child(u.choice(s.theme == theme, label, move |d| {
-                    d.app.settings.common.theme = theme;
-                    d.app.save_settings()
-                }))
-            }
-            for (language, label) in [(Lang::Ru, "Русский"), (Lang::En, "English")] {
-                bar = bar.child(u.action(Kind::Secondary, label, move |d, _, cx| {
-                    d.app.settings.common.language = language;
-                    lang::set(language);
-                    kit(&d.app).apply(cx);
-                    d.app.save_settings()
-                }))
-            }
-            page = page
-                .child(bar)
-                .child(u.choice(
-                    s.check_updates,
-                    tr("Check on launch", "Проверять при запуске"),
-                    |d| {
-                        d.app.settings.common.check_updates ^= true;
-                        d.app.save_settings()
-                    },
-                ))
-                .child(u.choice(
-                    s.prerelease,
-                    tr("Preview releases", "Предварительные версии"),
-                    |d| {
-                        d.app.settings.common.prerelease ^= true;
-                        d.app.save_settings()
-                    },
-                ))
-                .child(u.button(tr("Check for updates", "Проверить обновления"), |d| {
-                    d.app.updater.check(d.app.settings.common.prerelease, None, true)
-                }));
-            use anvil_update::State::*;
-            page = match a.updater.state() {
-                Idle => page,
-                Checking => page.child(tr("Checking…", "Проверка…")),
-                UpToDate => page.child(tr("Up to date", "Установлена последняя версия")),
-                Available(v) => page
-                    .child(v.tag)
-                    .child(v.notes)
-                    .child(u.button(tr("Install", "Установить"), |d| d.app.updater.install())),
-                Downloading { done, total, .. } => page.child(format!("{done} / {total}")),
-                Ready { .. } => page.child(u.button(tr("Restart", "Перезапустить"), |d| {
-                    if let Err(e) = d.app.updater.restart() {
-                        d.help = Some(e)
-                    }
-                })),
-                Failed { error, .. } => page.child(error),
-            }
+            page = page.child(self.preferences(u))
         }
-        page.child(u.action(Kind::Ghost, tr("Close", "Закрыть"), Self::close))
+        page.child(row().justify_end().child(u.action(Kind::Ghost, tr("Close", "Закрыть"), Self::close)))
     }
 }

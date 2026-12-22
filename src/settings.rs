@@ -13,6 +13,7 @@ pub struct CommonSettings {
     pub theme: ThemeChoice,
     pub language: Lang,
     pub check_updates: bool,
+    pub auto_install: bool,
     pub prerelease: bool,
     pub skip_version: Option<String>,
 }
@@ -23,6 +24,7 @@ impl Default for CommonSettings {
             theme: ThemeChoice::System,
             language: anvil_gpui::system_language(),
             check_updates: true,
+            auto_install: true,
             prerelease: false,
             skip_version: None,
         }
