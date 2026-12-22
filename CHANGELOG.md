@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Start in English regardless of the operating system language when no language preference is stored. This also applies to older settings files without a language field.
+- List English first in Settings → Appearance → Language. Preserve the saved language, including Russian, across updates.
+
 ## 0.4.0
 
 - Check GitHub for stable releases on startup and every 24 hours. Automatic mode downloads the matching Windows archive, verifies it against SHA256SUMS and installs it in the background. Existing users who disabled checks stay in Manual mode.

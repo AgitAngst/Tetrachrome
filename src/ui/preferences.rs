@@ -146,7 +146,7 @@ impl Desktop {
                 "language",
                 tr("Language", "Язык"),
                 s.language,
-                [(Lang::Ru, "Русский"), (Lang::En, "English")],
+                [(Lang::En, "English"), (Lang::Ru, "Русский")],
                 |d, v, cx| {
                     d.app.settings.common.language = v;
                     lang::set(v);

@@ -22,13 +22,21 @@ impl Default for CommonSettings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::System,
-            language: anvil_gpui::system_language(),
+            language: Lang::En,
             check_updates: true,
             auto_install: true,
             prerelease: false,
             skip_version: None,
         }
     }
+}
+
+#[test]
+fn english_when_language_is_missing() {
+    assert_eq!(Settings::default().common.language, Lang::En);
+    let settings: Settings = serde_json::from_str(r#"{"common":{"check_updates":false}}"#).unwrap();
+    assert_eq!(settings.common.language, Lang::En);
+    assert!(!settings.common.check_updates);
 }
 
 #[test]
