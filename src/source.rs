@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui::ColorImage;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageReader};
 
@@ -28,7 +27,7 @@ pub struct Source {
     pub format: String,
     pub image: DynamicImage,
     pub preview: DynamicImage,
-    pub thumb: ColorImage,
+    pub thumb: image::RgbaImage,
 }
 
 impl Source {
@@ -50,7 +49,7 @@ pub fn load(path: &Path) -> Result<Source, String> {
     let image = decode(path)?;
     let (width, height) = image.dimensions();
     let preview = shrink(&image, PREVIEW_MAX);
-    let thumb = to_color_image(&shrink(&preview, THUMB_MAX));
+    let thumb = shrink(&preview, THUMB_MAX).to_rgba8();
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     Ok(Source {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -98,11 +97,6 @@ fn shrink(image: &DynamicImage, max: u32) -> DynamicImage {
         return image.clone();
     }
     image.resize(max, max, FilterType::Triangle)
-}
-
-fn to_color_image(image: &DynamicImage) -> ColorImage {
-    let rgba = image.to_rgba8();
-    ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
 }
 
 fn describe(image: &DynamicImage) -> String {

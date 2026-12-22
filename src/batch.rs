@@ -206,6 +206,34 @@ mod tests {
     use crate::presets::builtin;
 
     #[test]
+    fn hdrp_batch_writes_original_channel_values_and_skips_existing() {
+        let dir = std::env::temp_dir().join(format!("tetrachrome-batch-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let preset = builtin().into_iter().find(|p| p.label == "_MaskMap").unwrap();
+        let files =
+            ["Metallic", "AO", "DetailMask", "Smoothness"].map(|suffix| dir.join(format!("Stone_{suffix}.png")));
+        for (path, byte) in files.iter().zip([12, 34, 56, 78]) {
+            image::GrayImage::from_pixel(3, 2, image::Luma([byte])).save(path).unwrap();
+        }
+        let job = Job {
+            groups: plan(&files, &preset).groups,
+            preset,
+            template: "{basename}{label}".into(),
+            format: OutputFormat::Png,
+            sixteen: false,
+            policy: SizePolicy::Largest,
+            custom: (1, 1),
+            out_dir: dir.clone(),
+            overwrite: false,
+        };
+        assert!(matches!(process(&job, &job.groups[0]), Ok(Outcome::Written(_, (3, 2)))));
+        let result = image::open(dir.join("Stone_MaskMap.png")).unwrap().into_rgba8();
+        assert!(result.pixels().all(|p| p.0 == [12, 34, 56, 78]));
+        assert!(matches!(process(&job, &job.groups[0]), Ok(Outcome::Skipped(_))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn groups_by_base_name() {
         let preset = builtin().into_iter().find(|p| p.label == "_MaskMap").unwrap();
         let files: Vec<PathBuf> = [

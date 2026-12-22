@@ -7,8 +7,6 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, ColorImage, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions};
-
 use crate::batch::{self, LogLevel};
 use crate::lang::{self, fill, t};
 use crate::model::{Channel, OutputFormat, Preset, SizePolicy, SourceChannel};
@@ -28,6 +26,7 @@ const TOAST_TIME: Duration = Duration::from_secs(5);
 pub enum Mode {
     Pack,
     Batch,
+    Atlas,
 }
 
 /// Что показывать в большом предпросмотре.
@@ -94,40 +93,12 @@ pub struct Preview {
     /// Размер плоскостей предпросмотра.
     pub size: (u32, u32),
     planes: [Vec<f32>; 4],
-    pub main: Option<TextureHandle>,
+    pub main: Option<Arc<image::RgbaImage>>,
     main_mode: Option<ViewMode>,
-    pub strips: [Option<TextureHandle>; 4],
 }
-
 pub struct View {
-    /// Точек экрана на пиксель результата. `None` — вписать в окно.
-    pub zoom: Option<f32>,
-    pub pan: egui::Vec2,
     pub mode: ViewMode,
-    /// Масштаб, которым картинка вписана сейчас: от него считаются +/−.
-    pub fit_zoom: f32,
-    /// Масштаб и сдвиг, показанные в прошлом кадре — отсюда начинается плавный переход.
-    pub shown: (f32, egui::Vec2),
-    /// Идёт плавный переход (кнопки масштаба, «вписать»): откуда и когда начат (время egui).
-    /// Колесо и перетаскивание переходов не делают — они и так идут за рукой.
-    pub from: Option<(f32, egui::Vec2, f64)>,
 }
-
-impl View {
-    /// Начать плавный переход от того, что видно сейчас, к новым `zoom`/`pan`.
-    pub fn glide(&mut self, ctx: &egui::Context) {
-        let (zoom, pan) = self.shown;
-        self.from = Some((zoom, pan, ctx.input(|i| i.time)));
-    }
-
-    /// Вписать картинку в окно — плавно.
-    pub fn fit(&mut self, ctx: &egui::Context) {
-        self.glide(ctx);
-        self.zoom = None;
-        self.pan = egui::Vec2::ZERO;
-    }
-}
-
 pub struct OutputSettings {
     pub template: String,
     pub format: OutputFormat,
@@ -209,7 +180,6 @@ pub struct App {
     pub slots: [Option<Arc<Source>>; 4],
     /// Все загруженные картинки, свежие первыми.
     pub library: Vec<Arc<Source>>,
-    thumbs: HashMap<u64, TextureHandle>,
 
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -234,33 +204,26 @@ pub struct App {
 
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
-    pub about_open: bool,
     pub settings_open: bool,
-    pub shortcuts_open: bool,
     pub settings: Settings,
     settings_path: PathBuf,
     pub updater: anvil_update::Updater,
     pub last_open_dir: Option<PathBuf>,
-    /// Карточка канала, над которой сейчас несут файлы.
-    pub drop_target: Option<Channel>,
-    /// Прямоугольники карточек с прошлого кадра — чтобы понять, куда бросили.
-    pub card_rects: [Option<egui::Rect>; 4],
-    /// Пиксель результата под курсором в предпросмотре.
-    pub hovered_pixel: Option<(u32, u32)>,
 }
-
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new() -> Self {
         let store = presets::store_path();
         let settings_path = settings::path(&store);
         let settings = settings::load(&settings_path);
-        anvil_ui::install(&cc.egui_ctx, crate::theme::ACCENT, settings.common.theme);
-        lang::set(&cc.egui_ctx, settings.common.language);
-        let updater = anvil_update::Updater::new(
+        lang::set(settings.common.language);
+        let updater = anvil_update::Updater::with_repaint(
             anvil_update::Config::new("tetrachrome", env!("CARGO_PKG_VERSION"), "AgitAngst/Tetrachrome"),
-            cc.egui_ctx.clone(),
+            || {},
         );
-
+        let s = &settings.common;
+        if s.check_updates {
+            updater.check(s.prerelease, s.skip_version.as_deref(), false);
+        }
         let mut list = presets::builtin();
         let mut toasts = Vec::new();
         match presets::load(&store) {
@@ -278,7 +241,6 @@ impl App {
             work,
             slots: Default::default(),
             library: Vec::new(),
-            thumbs: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             settled,
@@ -287,14 +249,7 @@ impl App {
             pending: [0; 4],
             mode: Mode::Pack,
             preview: Preview::default(),
-            view: View {
-                zoom: None,
-                pan: egui::Vec2::ZERO,
-                mode: ViewMode::Rgba,
-                fit_zoom: 1.0,
-                shown: (1.0, egui::Vec2::ZERO),
-                from: None,
-            },
+            view: View { mode: ViewMode::Rgba },
             output: OutputSettings {
                 template: "{basename}{label}".to_owned(),
                 format: OutputFormat::Png,
@@ -311,16 +266,11 @@ impl App {
             batch: BatchState::default(),
             toasts,
             dialog: None,
-            about_open: false,
             settings_open: false,
-            shortcuts_open: false,
             settings,
             settings_path,
             updater,
             last_open_dir: None,
-            drop_target: None,
-            card_rects: [None; 4],
-            hovered_pixel: None,
         }
     }
 
@@ -419,8 +369,11 @@ impl App {
             self.toast(ToastKind::Warning, t("A preset with this name already exists").to_owned());
             return;
         }
-        self.presets[self.selected] = preset;
-        self.persist();
+        let mut next = self.presets.clone();
+        next[self.selected] = preset;
+        if !self.persist(next) {
+            return;
+        }
         self.toast(ToastKind::Success, fill(t("Saved preset “{}”"), &[&self.work.name]));
     }
 
@@ -430,10 +383,13 @@ impl App {
         let wanted =
             if preset.name == self.current().name { fill(t("{} copy"), &[&preset.name]) } else { preset.name.clone() };
         preset.name = presets::unique_name(&self.presets, wanted.trim());
-        self.work.name = preset.name.clone();
-        self.presets.push(preset);
+        let mut next = self.presets.clone();
+        next.push(preset.clone());
+        if !self.persist(next) {
+            return;
+        }
+        self.work = preset;
         self.selected = self.presets.len() - 1;
-        self.persist();
         self.toast(ToastKind::Success, fill(t("Created preset “{}”"), &[&self.work.name]));
     }
 
@@ -443,8 +399,11 @@ impl App {
 
     pub fn new_preset(&mut self) {
         let preset = Preset { name: presets::unique_name(&self.presets, t("New preset")), ..Preset::default() };
-        self.presets.push(preset);
-        self.persist();
+        let mut next = self.presets.clone();
+        next.push(preset);
+        if !self.persist(next) {
+            return;
+        }
         let index = self.presets.len() - 1;
         self.force_select(index);
     }
@@ -454,18 +413,24 @@ impl App {
         let mut preset = self.work.clone();
         preset.builtin = false;
         preset.name = presets::unique_name(&self.presets, &fill(t("{} copy"), &[&self.current().name]));
-        self.presets.push(preset.clone());
+        let mut next = self.presets.clone();
+        next.push(preset.clone());
+        if !self.persist(next) {
+            return;
+        }
         self.selected = self.presets.len() - 1;
         self.work = preset;
-        self.persist();
     }
 
     pub fn delete_preset(&mut self, index: usize) {
         if self.presets.get(index).is_none_or(|p| p.builtin) {
             return;
         }
-        let name = self.presets.remove(index).name;
-        self.persist();
+        let mut next = self.presets.clone();
+        let name = next.remove(index).name;
+        if !self.persist(next) {
+            return;
+        }
         if self.selected == index {
             let next = index.min(self.presets.len() - 1);
             self.selected = usize::MAX;
@@ -483,13 +448,16 @@ impl App {
         if target >= self.presets.len() || self.presets[target].builtin || self.presets[index].builtin {
             return;
         }
-        self.presets.swap(index, target);
+        let mut next = self.presets.clone();
+        next.swap(index, target);
+        if !self.persist(next) {
+            return;
+        }
         if self.selected == index {
             self.selected = target;
         } else if self.selected == target {
             self.selected = index;
         }
-        self.persist();
     }
 
     /// Выбрать пресет, отбросив правки.
@@ -498,10 +466,13 @@ impl App {
         self.apply_preset(index);
     }
 
-    fn persist(&mut self) {
-        if let Err(e) = presets::save(&self.store, &self.presets) {
+    fn persist(&mut self, next: Vec<Preset>) -> bool {
+        if let Err(e) = presets::save(&self.store, &next) {
             self.toast(ToastKind::Error, e);
+            return false;
         }
+        self.presets = next;
+        true
     }
 
     // ---------------------------------------------------------------- картинки
@@ -588,7 +559,7 @@ impl App {
         }
     }
 
-    fn poll_loads(&mut self, ctx: &egui::Context) {
+    fn poll_loads(&mut self) {
         let mut done = Vec::new();
         for rx in &self.loads {
             while let Ok(loaded) = rx.try_recv() {
@@ -596,9 +567,6 @@ impl App {
             }
         }
         if done.is_empty() {
-            if self.loading > 0 {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
             return;
         }
         for Loaded { target, result } in done {
@@ -690,14 +658,6 @@ impl App {
         self.slots = Default::default();
     }
 
-    /// Миниатюра картинки; текстура создаётся при первом показе.
-    pub fn thumb(&mut self, ctx: &egui::Context, src: &Source) -> egui::TextureId {
-        self.thumbs
-            .entry(src.id)
-            .or_insert_with(|| ctx.load_texture(format!("thumb-{}", src.id), src.thumb.clone(), TextureOptions::LINEAR))
-            .id()
-    }
-
     // ---------------------------------------------------------------- размер
 
     /// Размеры картинок в каналах, которые попадут в файл.
@@ -742,15 +702,11 @@ impl App {
     }
 
     /// Пересобрать предпросмотр, если что-то поменялось.
-    fn refresh_preview(&mut self, ctx: &egui::Context) {
+    fn refresh_preview(&mut self) {
         let key = self.preview_key();
         if self.preview.key.as_ref() != Some(&key) {
             let size = pack::preview_size(key.target.unwrap_or((512, 512)));
             let planes = pack::compose(&self.slot_inputs(true), size);
-            for (i, plane) in planes.iter().enumerate() {
-                let image = ColorImage::from_gray([size.0 as usize, size.1 as usize], &to_bytes(plane));
-                set_texture(ctx, &mut self.preview.strips[i], &format!("strip-{i}"), image);
-            }
             self.preview.planes = planes;
             self.preview.size = size;
             self.preview.key = Some(key);
@@ -758,12 +714,12 @@ impl App {
         }
         if self.preview.main_mode != Some(self.view.mode) {
             let image = self.main_image();
-            set_texture(ctx, &mut self.preview.main, "preview", image);
+            self.preview.main = Some(Arc::new(image));
             self.preview.main_mode = Some(self.view.mode);
         }
     }
 
-    fn main_image(&self) -> ColorImage {
+    fn main_image(&self) -> image::RgbaImage {
         let (w, h) = self.preview.size;
         let planes = &self.preview.planes;
         let n = w as usize * h as usize;
@@ -792,7 +748,7 @@ impl App {
                 }
             }
         }
-        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)
+        image::RgbaImage::from_raw(w, h, rgba).unwrap()
     }
 
     /// Показывать ли альфу в режиме RGBA.
@@ -835,6 +791,9 @@ impl App {
     }
 
     pub fn can_export(&self) -> Result<(), &'static str> {
+        if self.loading > 0 {
+            return Err(t("Loading images"));
+        }
         if self.export.is_some() {
             return Err(t("Export in progress"));
         }
@@ -851,7 +810,7 @@ impl App {
         self.export.is_some()
     }
 
-    pub fn export(&mut self, ctx: &egui::Context, confirmed: bool) {
+    pub fn export(&mut self, confirmed: bool) {
         if let Err(why) = self.can_export() {
             self.toast(ToastKind::Warning, why.to_owned());
             self.export_refused = true;
@@ -872,7 +831,6 @@ impl App {
         let format = self.output.format;
         let sixteen = self.output.sixteen && format.supports_16bit();
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let slots: [SlotInput; 4] = std::array::from_fn(|i| SlotInput {
                 image: images[i].as_ref().map(|s| &s.image),
@@ -890,7 +848,6 @@ impl App {
                 })
                 .map(|()| path);
             let _ = tx.send(result);
-            ctx.request_repaint();
         });
         self.export = Some(ExportJob { rx, name });
     }
@@ -967,7 +924,7 @@ impl App {
             .or_else(|| self.batch.files.first().and_then(|f| f.parent()).map(|d| d.join("packed")))
     }
 
-    pub fn start_batch(&mut self, ctx: &egui::Context) {
+    pub fn start_batch(&mut self) {
         if self.batch.run.is_some() {
             return;
         }
@@ -994,9 +951,8 @@ impl App {
         };
         let progress = Arc::new(batch::Progress::default());
         let (tx, rx) = mpsc::channel();
-        let ctx2 = ctx.clone();
         let p2 = progress.clone();
-        std::thread::spawn(move || batch::run(job, p2, tx, move || ctx2.request_repaint()));
+        std::thread::spawn(move || batch::run(job, p2, tx, || {}));
         self.batch.log.clear();
         self.batch.status.clear();
         self.batch.runs += 1;
@@ -1054,13 +1010,9 @@ impl App {
 
     /// Запомнить шаг отмены, когда правка закончилась: перетаскивание числа
     /// или набор текста становятся одним шагом, а не сотней.
-    fn settle(&mut self, ctx: &egui::Context) {
+    fn settle(&mut self) {
         let now = self.snapshot();
         if now.same(&self.settled) {
-            return;
-        }
-        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
-        if busy {
             return;
         }
         let prev = std::mem::replace(&mut self.settled, now);
@@ -1106,16 +1058,18 @@ impl App {
         self.toasts.push(Toast { kind, text, reveal: None, born: Instant::now() });
     }
 
-    fn expire_toasts(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        self.toasts.retain(|t| now.duration_since(t.born) < t.lifetime());
-        // Кадр нужен к моменту, когда ближайшее уведомление начнёт гаснуть, — не раньше.
-        let leave = Duration::from_secs_f32(anvil_ui::motion::LEAVE);
-        if let Some(next) = self.toasts.iter().map(|t| t.left().saturating_sub(leave)).min() {
-            ctx.request_repaint_after(next);
+    pub fn tick(&mut self) {
+        self.poll_loads();
+        self.poll_export();
+        self.poll_batch();
+        self.toasts.retain(|t| t.born.elapsed() < t.lifetime());
+        self.settle();
+        match self.mode {
+            Mode::Pack => self.refresh_preview(),
+            Mode::Batch => self.refresh_plan(),
+            Mode::Atlas => {}
         }
     }
-
     pub fn pick_images(&mut self, target: LoadTarget) {
         let mut dialog = rfd::FileDialog::new().add_filter(t("Images"), source::EXTENSIONS);
         if let Some(dir) = &self.last_open_dir {
@@ -1142,135 +1096,12 @@ impl App {
             self.output.folder = Some(dir);
         }
     }
-
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = ctx.egui_wants_keyboard_input();
-        let shortcut = |m, k| KeyboardShortcut::new(m, k);
-        let (export, open, undo, redo, redo2, save, reload, fit, settings) = ctx.input_mut(|i| {
-            (
-                i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::E)),
-                i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::O)),
-                !typing && i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::Z)),
-                !typing && i.consume_shortcut(&shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
-                !typing && i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::Y)),
-                i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::S)),
-                i.consume_shortcut(&shortcut(Modifiers::NONE, Key::F5)),
-                !typing && i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::Num0)),
-                i.consume_shortcut(&shortcut(Modifiers::COMMAND, Key::Comma)),
-            )
-        });
-        if self.dialog.is_some() || self.about_open || self.settings_open || self.shortcuts_open {
-            return;
-        }
-        if settings {
-            self.settings_open = true;
-        }
-        if export {
-            match self.mode {
-                Mode::Pack => self.export(ctx, false),
-                Mode::Batch => self.start_batch(ctx),
-            }
-        }
-        if open {
-            match self.mode {
-                Mode::Pack => self.pick_images(LoadTarget::Auto { single: true }),
-                Mode::Batch => {
-                    if let Some(files) = rfd::FileDialog::new().add_filter(t("Images"), source::EXTENSIONS).pick_files()
-                    {
-                        self.batch_add(files);
-                    }
-                }
-            }
-        }
-        if undo {
-            self.undo();
-        }
-        if redo || redo2 {
-            self.redo();
-        }
-        if save && self.modified() {
-            self.save_preset();
-        }
-        if reload {
-            self.reload_sources();
-        }
-        if fit {
-            self.view.fit(ctx);
-        }
-    }
-
-    /// Файлы, брошенные в окно: на карточку — в её канал, иначе по суффиксам.
-    fn take_dropped(&mut self, ctx: &egui::Context) {
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let pos = if hovering || ctx.input(|i| !i.raw.dropped_files.is_empty()) {
-            crate::platform::cursor_pos(ctx)
-        } else {
-            None
-        };
-        self.drop_target = pos
-            .and_then(|p| Channel::ALL.into_iter().find(|c| self.card_rects[c.index()].is_some_and(|r| r.contains(p))));
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if dropped.is_empty() {
-            return;
-        }
-        match self.mode {
-            Mode::Batch => self.batch_add(dropped),
-            Mode::Pack => {
-                // Папка из Проводника — все картинки из неё, по суффиксам.
-                let files = batch::expand(dropped);
-                match (self.drop_target, files.len()) {
-                    (Some(channel), 1) => self.open_files(files, LoadTarget::Slot(channel)),
-                    _ => self.open_paths(files),
-                }
-            }
-        }
-        self.drop_target = None;
-    }
 }
-
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Флаг Windows «Показывать анимацию» мог смениться, пока программа открыта.
-        anvil_ui::motion::tick(ctx);
-        self.poll_loads(ctx);
-        self.poll_export();
-        self.poll_batch();
-        self.take_dropped(ctx);
-        self.shortcuts(ctx);
-        self.expire_toasts(ctx);
-        self.updater.auto(&self.settings.common);
-        if self.mode == Mode::Batch {
-            self.refresh_plan();
-        }
-        if self.exporting() || self.batch.run.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        if self.mode == Mode::Pack {
-            self.refresh_preview(&ctx);
-        }
-        crate::ui::draw(self, ui);
-        self.settle(&ctx);
-    }
-
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        anvil_ui::chrome::clear_color(visuals, crate::theme::ACCENT)
-    }
-}
-
 impl Toast {
     /// Сколько уведомление живёт. С кнопкой — дольше: до неё ещё надо дотянуться.
     pub fn lifetime(&self) -> Duration {
         let extra = self.reveal.is_some() || self.kind == ToastKind::Error;
         TOAST_TIME + if extra { Duration::from_secs(4) } else { Duration::ZERO }
-    }
-
-    /// Сколько осталось жить.
-    pub fn left(&self) -> Duration {
-        self.lifetime().saturating_sub(self.born.elapsed())
     }
 }
 
@@ -1280,21 +1111,4 @@ fn basename_of(slots: &[Option<Arc<Source>>; 4], preset: &Preset) -> Option<Stri
 
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
-}
-
-fn to_bytes(plane: &[f32]) -> Vec<u8> {
-    plane.iter().map(|v| pack::to_u8(*v)).collect()
-}
-
-fn set_texture(ctx: &egui::Context, slot: &mut Option<TextureHandle>, name: &str, image: ColorImage) {
-    // Вблизи пиксели должны быть видны как квадраты, а издали — сглажены.
-    let options = TextureOptions {
-        magnification: egui::TextureFilter::Nearest,
-        minification: egui::TextureFilter::Linear,
-        ..TextureOptions::LINEAR
-    };
-    match slot {
-        Some(texture) => texture.set(image, options),
-        None => *slot = Some(ctx.load_texture(name, image, options)),
-    }
 }

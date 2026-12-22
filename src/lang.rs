@@ -1,12 +1,12 @@
 //! Язык интерфейса. Строки в коде — английские, перевод — в `lang/ru.tsv`.
 //!
-//! Язык общий с набором (`anvil_ui::lang`): [`set`] меняет оба.
+//! Язык синхронизируется с KitSettings.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anvil_ui::Lang;
+use anvil_gpui::Lang;
 
 static RUSSIAN: AtomicBool = AtomicBool::new(false);
 
@@ -17,12 +17,11 @@ fn parse(text: &'static str) -> HashMap<&'static str, &'static str> {
 }
 
 /// Сменить язык программы и набора.
-pub fn set(ctx: &eframe::egui::Context, lang: Lang) {
+pub fn set(lang: Lang) {
     RUSSIAN.store(lang == Lang::Ru, Ordering::Relaxed);
-    anvil_ui::lang::set_language(ctx, lang);
 }
 
-fn russian() -> bool {
+pub fn russian() -> bool {
     RUSSIAN.load(Ordering::Relaxed)
 }
 

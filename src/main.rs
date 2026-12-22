@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod atlas;
 mod batch;
 mod icon;
 mod lang;
@@ -14,34 +15,25 @@ mod platform;
 mod presets;
 mod settings;
 mod source;
-mod theme;
 mod ui;
-
-fn main() -> eframe::Result<()> {
-    // Следы прошлого обновления (*.old-…, папка загрузки) — прочь.
+use anvil_gpui::{
+    bootstrap::{self, WindowConfig},
+    gpui::AppContext,
+};
+fn main() {
     anvil_update::cleanup();
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Tetrachrome")
-            .with_inner_size([1480.0, 920.0])
-            .with_min_inner_size([1060.0, 640.0])
-            .with_icon(std::sync::Arc::new(icon::window()))
-            .with_drag_and_drop(true),
-        centered: true,
-        ..Default::default()
+    let mut app = app::App::new();
+    let files: Vec<_> = std::env::args_os().skip(1).map(Into::into).collect();
+    if !files.is_empty() {
+        app.open_paths(files);
+    }
+    let config = WindowConfig {
+        width: 1480.,
+        height: 920.,
+        min_width: 1060.,
+        min_height: 640.,
+        client_chrome: false,
+        ..WindowConfig::new("Tetrachrome")
     };
-    // Файлы и папки из командной строки — как если бы их бросили в окно.
-    // Так работает и «Открыть с помощью», и перетаскивание на значок exe.
-    let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    eframe::run_native(
-        "Tetrachrome",
-        options,
-        Box::new(move |cc| {
-            let mut app = app::App::new(cc);
-            if !files.is_empty() {
-                app.open_paths(files);
-            }
-            Ok(Box::new(app))
-        }),
-    )
+    bootstrap::run_with(config, ui::kit(&app), move |_, window, cx| cx.new(|cx| ui::Desktop::new(app, window, cx)));
 }

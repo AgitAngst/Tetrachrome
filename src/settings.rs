@@ -4,8 +4,42 @@
 
 use std::path::{Path, PathBuf};
 
-use anvil_ui::CommonSettings;
+use anvil_gpui::{Lang, ThemeChoice};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommonSettings {
+    pub theme: ThemeChoice,
+    pub language: Lang,
+    pub check_updates: bool,
+    pub prerelease: bool,
+    pub skip_version: Option<String>,
+}
+
+impl Default for CommonSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::System,
+            language: anvil_gpui::system_language(),
+            check_updates: true,
+            prerelease: false,
+            skip_version: None,
+        }
+    }
+}
+
+#[test]
+fn reads_legacy_settings() {
+    let settings: Settings = serde_json::from_str(
+        r#"{"common":{"theme":"dark","language":"ru","check_updates":false,"skip_version":"0.2.1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(settings.common.theme, ThemeChoice::Dark);
+    assert_eq!(settings.common.language, Lang::Ru);
+    assert!(!settings.common.check_updates);
+    assert_eq!(settings.common.skip_version.as_deref(), Some("0.2.1"));
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
